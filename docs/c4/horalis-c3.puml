@@ -1,0 +1,52 @@
+@startuml Horalis_C3_Componentes
+!include <C4/C4_Component>
+
+LAYOUT_WITH_LEGEND()
+
+title Horalis - Diagrama de Componentes do Container da Aplicação (C3)
+
+Container(nginx, "Proxy Reverso / Web Server", "Nginx 1.27", "Encaminha requisições web e API via FastCGI.")
+ContainerDb(postgres, "Banco de Dados", "PostgreSQL 16", "Schema único com tenant_id, tokens Sanctum e dados criptografados.")
+ContainerDb(redis, "Cache, Sessões e Filas", "Redis 7.2", "Sessões do painel, cache e filas de lembretes.")
+Container(s3, "Armazenamento de Anexos", "Amazon S3", "Bucket privado horalis-anexos.")
+System_Ext(sentry, "Sentry", "Rastreamento de erros.")
+
+Container_Boundary(app, "Aplicação Web e API (PHP 8.2 / Laravel 10)") {
+    Component(tenancy, "Multi-Tenancy", "IdentificarTenant, TenantContext, TenantScope, BelongsToTenant", "Identifica o tenant pelo usuário/token autenticado e aplica filtro automático por tenant_id.")
+    Component(web_controllers, "Controllers do Painel Web", "Laravel Controllers + Blade Views", "Login, agenda, agendamentos, pacientes, profissionais, lista de espera e anexos.")
+    Component(api_controllers, "Controllers da API v1", "Api\\V1\\AuthController, HorarioController, AgendamentoController", "Endpoints REST JSON (/api/v1) autenticados com Laravel Sanctum.")
+    Component(disponibilidade, "Serviço de Disponibilidade", "App\\Agenda\\Disponibilidade", "Calcula horários livres, valida conflitos de agenda e verifica bloqueios/feriados.")
+    Component(anexos, "Armazenamento de Anexos", "App\\Anexos\\ArmazenamentoAnexos", "Envia anexos para o S3 e gera URLs temporárias pré-assinadas (10 min).")
+    Component(criptografia, "Criptografia e Hash de CPF", "App\\Criptografia\\HashCpf + casts encrypted", "Gera HMAC-SHA256 de CPF para busca e criptografa CPF e notas clínicas.")
+    Component(eventos, "Eventos e Listeners de Domínio", "AgendamentoStatusAlterado, RegistrarMudancaDeStatus, AvisarListaEspera", "Desacopla auditoria em log e aviso da lista de espera na mudança de status.")
+    Component(models, "Models Eloquent", "Tenant, User, Paciente, Profissional, Servico, Agendamento, Anexo, ListaEspera", "Mapeamento relacional com BelongsToTenant e regras de transição de status.")
+    Component(exception_handler, "Handler de Exceções", "App\\Exceptions\\Handler", "Captura exceções não tratadas e encaminha ao Sentry.")
+}
+
+Rel(nginx, web_controllers, "Encaminha rotas web (/agenda, /pacientes, /anexos, /health)", "FastCGI")
+Rel(nginx, api_controllers, "Encaminha rotas da API (/api/v1/*)", "FastCGI")
+
+Rel(web_controllers, tenancy, "Resolve clínica via sessão do usuário", "Middleware")
+Rel(api_controllers, tenancy, "Resolve clínica via dono do token Sanctum", "Middleware")
+
+Rel(web_controllers, disponibilidade, "Valida conflitos e bloqueios na marcação", "PHP")
+Rel(api_controllers, disponibilidade, "Consulta horários livres e conflitos em transação", "PHP")
+
+Rel(web_controllers, anexos, "Faz upload e obtém URL temporária de download", "PHP")
+Rel(web_controllers, criptografia, "Busca e valida unicidade de paciente via cpf_hash", "PHP")
+
+Rel(web_controllers, models, "Lê e persiste entidades do domínio", "Eloquent")
+Rel(api_controllers, models, "Lê e persiste agendamentos, pacientes e tokens", "Eloquent")
+Rel(disponibilidade, models, "Consulta disponibilidades, bloqueios e agendamentos", "Eloquent")
+
+Rel(models, tenancy, "Aplica TenantScope e preenche tenant_id", "Trait / Global Scope")
+Rel(models, criptografia, "Criptografa cpf/notas_clinicas e gera cpf_hash ao salvar", "Eloquent Cast / Hook")
+Rel(models, eventos, "Dispara AgendamentoStatusAlterado em alterarStatus()", "Laravel Events")
+Rel(eventos, models, "Consulta e atualiza ListaEspera (avisado_em)", "Eloquent")
+
+Rel(models, postgres, "Executa queries SQL", "PDO / PostgreSQL")
+Rel(web_controllers, redis, "Mantém sessão web do usuário", "Predis / RESP")
+Rel(anexos, s3, "Faz putObject e assina temporaryUrl", "Flysystem S3 / HTTPS")
+Rel(exception_handler, sentry, "Envia exceções não tratadas", "HTTPS / JSON")
+
+@enduml
